@@ -1089,12 +1089,12 @@ const rref=id=>fs.collection("users").doc(uid).collection("records").doc(id);
 function cloudPut(rec){if(fs&&uid){rref(rec.id).set(clean(rec)).catch(e=>setSyncState("err","Couldn't upload: "+(e.code||e.message)))}else markDirty(rec.id,"put")}
 function cloudDel(id){if(fs&&uid){rref(id).delete().catch(()=>{})}else markDirty(id,"del")}
 function setSyncState(st,msg){syncState=st;syncMsg=msg||"";const d=$("#sync-dot");if(d)d.className="dot"+(st==="on"?" on":st==="err"?" err":st==="wait"?" wait":"");if(location.hash==="#sync")renderSync()}
-function loadScript(src){return new Promise((res,rej)=>{const s=document.createElement("script");s.src=src;s.onload=res;s.onerror=()=>rej(new Error("Couldn't load "+src));document.head.appendChild(s)})}
+function loadScript(src){return new Promise((res,rej)=>{const s=document.createElement("script");s.src=src;const t=setTimeout(()=>rej(new Error("Google's sign-in files took too long to load. Check your internet and reload.")),20000);s.onload=()=>{clearTimeout(t);res()};s.onerror=()=>{clearTimeout(t);rej(new Error("Couldn't load Google's sign-in files. Check your internet and reload."))};document.head.appendChild(s)})}
 async function cloudStart(){const cfg=fbConfig();if(!cfg){setSyncState("off","Not set up");return}
   if(fb)return;setSyncState("wait","Connecting…");
   try{for(const m of ["app","auth","firestore"])await loadScript(`https://www.gstatic.com/firebasejs/${FB_VER}/firebase-${m}-compat.js`);
     fb=firebase.initializeApp(cfg);auth=firebase.auth();fs=firebase.firestore();
-    try{await fs.enablePersistence({synchronizeTabs:true})}catch(e){}
+    await Promise.race([fs.enablePersistence({synchronizeTabs:true}).catch(()=>{}),new Promise(r=>setTimeout(r,3000))]);
     auth.getRedirectResult().catch(e=>setSyncState("err",authErr(e)));
     auth.onAuthStateChanged(u=>{uid=u?u.uid:null;if(unsub){unsub();unsub=null}
       if(!u){setSyncState("off","Signed out. Records stay on this device only.");return}
@@ -1125,7 +1125,11 @@ async function onRemote(snap){
   setSyncState(fromServer?"on":"wait",fromServer?(pendingW?"Uploading changes…":"Up to date"):"Offline. Changes will sync when you're back online.")}
 async function signIn(){if(!auth){await cloudStart();if(!auth)return}
   const pr=new firebase.auth.GoogleAuthProvider();pr.setCustomParameters({prompt:"select_account"});
-  try{await auth.signInWithPopup(pr)}catch(e){if(/popup-blocked|operation-not-supported|cancelled-popup/.test(e.code||""))auth.signInWithRedirect(pr);else setSyncState("err",authErr(e))}}
+  setSyncState("wait","Waiting for Google sign-in window…");
+  try{await auth.signInWithPopup(pr)}catch(e){const c=e.code||"";
+    if(/popup-blocked/.test(c))setSyncState("err","The sign-in window was blocked. Allow pop-ups for this site in your browser settings, then tap Sign in again.");
+    else if(/operation-not-supported|web-storage-unsupported/.test(c))auth.signInWithRedirect(pr);
+    else setSyncState("err",authErr(e)+(c?" ("+c+")":""))}}
 function renderSync(){renderGcard();const cfg=fbConfig(),u=auth&&auth.currentUser;
   $("#sy-status").innerHTML=`<div class="row" style="gap:8px"><span class="dot${syncState==="on"?" on":syncState==="err"?" err":syncState==="wait"?" wait":""}"></span><b>${!cfg?"Sync is not set up":u?"Syncing as "+esc(u.email||"you"):"Not signed in"}</b></div>
    <div class="meta">${esc(syncMsg||(!cfg?"Follow the setup steps, then paste your Firebase settings below.":""))}</div>
@@ -1340,3 +1344,4 @@ render();
 </script>
 <script>if("serviceWorker" in navigator)window.addEventListener("load",()=>navigator.serviceWorker.register("sw.js").catch(()=>{}));</script>
 </body></html>
+
